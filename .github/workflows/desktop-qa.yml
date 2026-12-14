@@ -58,6 +58,13 @@ jobs:
           $p=Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if($p.ExitCode -ne 0){throw 'Installer failed'}
           if(!(Test-Path "$install/LongOnline.exe") -or !(Test-Path "$install/engine/Game.exe")){throw 'Installed binaries missing'}
+          $signedTargets=@($setup,"$install/LongOnline.exe","$install/engine/Game.exe","$install/Uninstall.exe")
+          $sigStatuses=$signedTargets | ForEach-Object { @{path=$_; status=(Get-AuthenticodeSignature $_).Status.ToString()} }
+          $authenticodeSigned=($sigStatuses | Where-Object { $_.status -ne 'NotSigned' }).Count -gt 0
+          if($authenticodeSigned){
+            $bad=$sigStatuses | Where-Object { $_.status -ne 'Valid' }
+            if($bad){throw ("Invalid Authenticode signature: " + ($bad | ConvertTo-Json -Compress))}
+          }
           $desktop=[Environment]::GetFolderPath('Desktop')
           if(!(Test-Path "$desktop/龍群俠傳Online.lnk")){throw 'Desktop shortcut missing'}
           $state=Join-Path $env:RUNNER_TEMP 'longonline-qa-state'
@@ -127,7 +134,7 @@ jobs:
           if(Test-Path "$install/engine/Game.exe"){throw 'Engine not removed'}
           if(!(Test-Path $pack)){throw 'Uninstall removed player cache'}
           if(!(Test-Path $settings) -or (Get-Content $settings -Raw).Trim() -ne 'volume=37'){throw 'Uninstall changed player settings'}
-          $result=@{windows=@{passed=$true;environment='GitHub Actions windows-latest';installer_sha256=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLower();tests=@('native_install','shortcut','signed_channel','launcher_ui_pack','first_assembly_from_verified_chunks','fresh_install_downloads_public_chunks','headless_game_startup','installed_launcher_starts_game','overwrite_upgrade','uninstall_preserves_cache','uninstall_preserves_settings')}}
+          $result=@{windows=@{passed=$true;authenticode_signed=$authenticodeSigned;environment='GitHub Actions windows-latest';installer_sha256=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLower();tests=@('native_install','shortcut','signed_channel','launcher_ui_pack','first_assembly_from_verified_chunks','fresh_install_downloads_public_chunks','headless_game_startup','installed_launcher_starts_game','overwrite_upgrade','uninstall_preserves_cache','uninstall_preserves_settings')}}
           $result | ConvertTo-Json -Depth 5 | Set-Content windows-qa.json -Encoding utf8
       - name: Preserve QA evidence
         if: always()
