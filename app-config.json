@@ -1,3 +1,10 @@
 {
-  "api": "https://api.dragonheroesonline.com/gulong"
+  "api": "https://api.dragonheroesonline.com/gulong",
+  "android": {
+    "version": "1.0.13",
+    "notes": [
+      "有新版 App 時會提示並列出更新重點",
+      "設定頁可隨時檢查更新"
+    ]
+  }
 }
