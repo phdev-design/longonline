@@ -53,12 +53,17 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $v=$env:RELEASE_VERSION
+          $expected=$env:INSTALLER_SHA256
           $setup=(Get-Item "assets/LongOnline-Windows-Setup.exe").FullName
           $install=Join-Path $env:LOCALAPPDATA 'LongOnline'
-          $p=Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          $p=Start-Process $setup -ArgumentList @('--headless','--','--install-only') -RedirectStandardOutput install.log -RedirectStandardError install-error.log -Wait -PassThru
           if($p.ExitCode -ne 0){throw 'Installer failed'}
-          if(!(Test-Path "$install/LongOnline.exe") -or !(Test-Path "$install/engine/Game.exe")){throw 'Installed binaries missing'}
-          $signedTargets=@($setup,"$install/LongOnline.exe","$install/engine/Game.exe","$install/Uninstall.exe")
+          if(!(Test-Path "$install/LongOnline.exe") -or !(Test-Path "$install/engine/Game.exe") -or !(Test-Path "$install/engine/.payload_id")){throw 'Installed binaries missing'}
+          if((Get-FileHash "$install/LongOnline.exe" -Algorithm SHA256).Hash.ToLower() -ne $expected){throw 'Installed launcher hash differs from setup exe'}
+          foreach($rel in @('engine/libterrain.windows.release.x86_64.dll','engine/addons/terrain_3d/bin/libterrain.windows.release.x86_64.dll','engine/addons/godot_wry/bin/windows/godot_wry.dll','engine/runtime-licenses/Godot-LICENSE.txt')){
+            if(!(Test-Path (Join-Path $install $rel))){throw "Installed engine file missing: $rel"}
+          }
+          $signedTargets=@($setup,"$install/LongOnline.exe","$install/engine/Game.exe","$install/engine/libterrain.windows.release.x86_64.dll","$install/engine/addons/terrain_3d/bin/libterrain.windows.release.x86_64.dll","$install/engine/addons/godot_wry/bin/windows/godot_wry.dll")
           $sigStatuses=$signedTargets | ForEach-Object { @{path=$_; status=(Get-AuthenticodeSignature $_).Status.ToString()} }
           $authenticodeSigned=($sigStatuses | Where-Object { $_.status -ne 'NotSigned' }).Count -gt 0
           if($authenticodeSigned){
@@ -66,7 +71,15 @@ jobs:
             if($bad){throw ("Invalid Authenticode signature: " + ($bad | ConvertTo-Json -Compress))}
           }
           $desktop=[Environment]::GetFolderPath('Desktop')
+          $startMenu=Join-Path $env:APPDATA 'Microsoft/Windows/Start Menu/Programs/龍群俠傳Online'
           if(!(Test-Path "$desktop/龍群俠傳Online.lnk")){throw 'Desktop shortcut missing'}
+          if(!(Test-Path "$startMenu/龍群俠傳Online.lnk")){throw 'Start menu shortcut missing'}
+          if(!(Test-Path "$startMenu/解除安裝 龍群俠傳Online.lnk")){throw 'Start menu uninstall shortcut missing'}
+          $wsh=New-Object -ComObject WScript.Shell
+          $mainSc=$wsh.CreateShortcut("$startMenu/龍群俠傳Online.lnk")
+          if($mainSc.TargetPath.ToLower() -ne (Join-Path $install 'LongOnline.exe').ToLower()){throw "Start menu shortcut target mismatch: $($mainSc.TargetPath)"}
+          $unSc=$wsh.CreateShortcut("$startMenu/解除安裝 龍群俠傳Online.lnk")
+          if($unSc.TargetPath.ToLower() -ne (Join-Path $install 'LongOnline.exe').ToLower() -or $unSc.WorkingDirectory.ToLower() -ne $env:LOCALAPPDATA.ToLower() -or $unSc.Arguments -ne '-- --uninstall'){throw "Uninstall shortcut mismatch: $($unSc.TargetPath) cwd=$($unSc.WorkingDirectory) args=$($unSc.Arguments)"}
           $state=Join-Path $env:RUNNER_TEMP 'longonline-qa-state'
           $env:GULONG_LAUNCHER_QA_DIR=$state
           $env:GULONG_LAUNCHER_QA_CHANNEL=(Get-Item assets/channel-windows.json).FullName
@@ -125,16 +138,41 @@ jobs:
           Copy-Item $gameLog launcher-game-qa.log
           $content=Get-Content $gameLog -Raw
           if($content -notmatch 'Godot Engine v4.7.2' -or $content -match 'SCRIPT ERROR:|Parse Error:|Failed loading resource|Error loading extension'){throw 'Launcher-started game failed'}
-          $p=Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          $p=Start-Process $setup -ArgumentList @('--headless','--','--install-only') -RedirectStandardOutput upgrade.log -RedirectStandardError upgrade-error.log -Wait -PassThru
           if($p.ExitCode -ne 0 -or !(Test-Path $pack)){throw 'Upgrade failed or removed cache'}
-          $p=Start-Process "$install/Uninstall.exe" -ArgumentList @('/S',('_?='+$install)) -Wait -PassThru
+          if(!(Test-Path "$install/LongOnline.exe") -or !(Test-Path "$install/engine/Game.exe") -or !(Test-Path "$install/engine/.payload_id")){throw 'Upgrade left incomplete install'}
+          $p=Start-Process "$install/LongOnline.exe" -ArgumentList @('--headless','--','--uninstall') -RedirectStandardOutput uninstall.log -RedirectStandardError uninstall-error.log -Wait -PassThru
           if($p.ExitCode -ne 0){throw 'Uninstall failed'}
           Start-Sleep -Seconds 2
           if(Test-Path "$install/LongOnline.exe"){throw 'Launcher not removed'}
           if(Test-Path "$install/engine/Game.exe"){throw 'Engine not removed'}
+          if(Test-Path "$desktop/龍群俠傳Online.lnk"){throw 'Desktop shortcut not removed'}
+          if(Test-Path $startMenu){throw 'Start menu folder not removed'}
           if(!(Test-Path $pack)){throw 'Uninstall removed player cache'}
           if(!(Test-Path $settings) -or (Get-Content $settings -Raw).Trim() -ne 'volume=37'){throw 'Uninstall changed player settings'}
-          $result=@{windows=@{passed=$true;authenticode_signed=$authenticodeSigned;environment='GitHub Actions windows-latest';installer_sha256=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLower();tests=@('native_install','shortcut','signed_channel','launcher_ui_pack','first_assembly_from_verified_chunks','fresh_install_downloads_public_chunks','headless_game_startup','installed_launcher_starts_game','overwrite_upgrade','uninstall_preserves_cache','uninstall_preserves_settings')}}
+          # Simulate legacy NSIS installation overwritten by the new single-exe installer.
+          New-Item -ItemType Directory -Force "$install/engine" | Out-Null
+          Set-Content "$install/LongOnline.exe" 'legacy-nsis-launcher'
+          Set-Content "$install/Uninstall.exe" 'legacy-nsis-uninstaller'
+          Set-Content "$install/engine/Game.exe" 'legacy-nsis-engine'
+          Set-Content "$install/engine/legacy-stale.dll" 'legacy-nsis-stale'
+          $p=Start-Process $setup -ArgumentList @('--headless','--','--install-only') -RedirectStandardOutput nsis-migrate.log -RedirectStandardError nsis-migrate-error.log -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'Legacy NSIS overwrite install failed'}
+          if((Get-FileHash "$install/LongOnline.exe" -Algorithm SHA256).Hash.ToLower() -ne $expected){throw 'Legacy NSIS launcher was not replaced'}
+          if(!(Test-Path "$install/engine/.payload_id") -or (Test-Path "$install/engine/legacy-stale.dll")){throw 'Legacy NSIS engine was not cleanly replaced'}
+          if(!(Test-Path "$install/Uninstall.exe")){throw 'Legacy NSIS Uninstall.exe should remain until explicit uninstall'}
+          $env:GULONG_LAUNCHER_VERIFY_ONLY='1'
+          $env:GULONG_LAUNCHER_QA_START_GAME='0'
+          $p=Start-Process "$install/LongOnline.exe" -ArgumentList '--headless' -RedirectStandardOutput nsis-migrate-launcher.log -RedirectStandardError nsis-migrate-launcher-error.log -Wait -PassThru
+          if($p.ExitCode -ne 0 -or (Get-Content nsis-migrate-launcher.log -Raw) -notmatch "LAUNCHER_READY $($g.sha256)"){throw 'Migrated launcher failed'}
+          $p=Start-Process "$install/engine/Game.exe" -ArgumentList @('--headless','--path',"`"$install/engine`"",'--main-pack',"`"$pack`"",'--quit-after','5') -RedirectStandardOutput nsis-migrate-game.log -RedirectStandardError nsis-migrate-game-error.log -Wait -PassThru
+          if($p.ExitCode -ne 0 -or (Get-Content nsis-migrate-game-error.log -Raw) -match 'SCRIPT ERROR:|Parse Error:|Failed loading resource|Error loading extension'){throw 'Migrated game startup failed'}
+          $p=Start-Process "$install/LongOnline.exe" -ArgumentList @('--headless','--','--uninstall') -RedirectStandardOutput nsis-migrate-uninstall.log -RedirectStandardError nsis-migrate-uninstall-error.log -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'Uninstall after legacy migration failed'}
+          Start-Sleep -Seconds 2
+          if((Test-Path "$install/LongOnline.exe") -or (Test-Path "$install/engine") -or (Test-Path "$install/Uninstall.exe")){throw 'Migrated install not cleanly removed'}
+          if(!(Test-Path $pack) -or !(Test-Path $settings) -or (Get-Content $settings -Raw).Trim() -ne 'volume=37'){throw 'Migrated uninstall touched player data'}
+          $result=@{windows=@{passed=$true;authenticode_signed=$authenticodeSigned;environment='GitHub Actions windows-latest';installer_sha256=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLower();tests=@('native_install','shortcut','signed_channel','launcher_ui_pack','first_assembly_from_verified_chunks','fresh_install_downloads_public_chunks','headless_game_startup','installed_launcher_starts_game','overwrite_upgrade','uninstall_preserves_cache','uninstall_preserves_settings','legacy_nsis_overwrite_upgrade')}}
           $result | ConvertTo-Json -Depth 5 | Set-Content windows-qa.json -Encoding utf8
       - name: Preserve QA evidence
         if: always()
