@@ -75,11 +75,24 @@ jobs:
           if(!(Test-Path "$desktop/龍群俠傳Online.lnk")){throw 'Desktop shortcut missing'}
           if(!(Test-Path "$startMenu/龍群俠傳Online.lnk")){throw 'Start menu shortcut missing'}
           if(!(Test-Path "$startMenu/解除安裝 龍群俠傳Online.lnk")){throw 'Start menu uninstall shortcut missing'}
+          # 捷徑由啟動器直接寫檔（只帶 LinkInfo 與環境變數目標，沒有 IDList），要像檔案總管雙擊時一樣先由系統解析才讀得到目標。
+          $shellApp=New-Object -ComObject Shell.Application
           $wsh=New-Object -ComObject WScript.Shell
-          $mainSc=$wsh.CreateShortcut("$startMenu/龍群俠傳Online.lnk")
-          if($mainSc.TargetPath.ToLower() -ne (Join-Path $install 'LongOnline.exe').ToLower()){throw "Start menu shortcut target mismatch: $($mainSc.TargetPath)"}
-          $unSc=$wsh.CreateShortcut("$startMenu/解除安裝 龍群俠傳Online.lnk")
-          if($unSc.TargetPath.ToLower() -ne (Join-Path $install 'LongOnline.exe').ToLower() -or $unSc.WorkingDirectory.ToLower() -ne $env:LOCALAPPDATA.ToLower() -or $unSc.Arguments -ne '-- --uninstall'){throw "Uninstall shortcut mismatch: $($unSc.TargetPath) cwd=$($unSc.WorkingDirectory) args=$($unSc.Arguments)"}
+          function Read-Shortcut($path){
+            $item=Get-Item -LiteralPath $path
+            $raw=$wsh.CreateShortcut($item.FullName)
+            $link=$shellApp.Namespace($item.DirectoryName).ParseName($item.Name).GetLink
+            $link.Resolve(1)
+            $r=@{target=[string]$link.Path;cwd=[string]$link.WorkingDirectory;args=[string]$link.Arguments;unresolved_target=[string]$raw.TargetPath}
+            Add-Content shortcut.log ("$path => " + ($r | ConvertTo-Json -Compress))
+            return $r
+          }
+          $mainSc=Read-Shortcut "$startMenu/龍群俠傳Online.lnk"
+          if($mainSc.target.ToLower() -ne (Join-Path $install 'LongOnline.exe').ToLower() -or $mainSc.cwd.ToLower() -ne $install.ToLower()){throw "Start menu shortcut target mismatch: $($mainSc.target) cwd=$($mainSc.cwd)"}
+          $deskSc=Read-Shortcut "$desktop/龍群俠傳Online.lnk"
+          if($deskSc.target.ToLower() -ne (Join-Path $install 'LongOnline.exe').ToLower()){throw "Desktop shortcut target mismatch: $($deskSc.target)"}
+          $unSc=Read-Shortcut "$startMenu/解除安裝 龍群俠傳Online.lnk"
+          if($unSc.target.ToLower() -ne (Join-Path $install 'LongOnline.exe').ToLower() -or $unSc.cwd.ToLower() -ne $env:LOCALAPPDATA.ToLower() -or $unSc.args -ne '-- --uninstall'){throw "Uninstall shortcut mismatch: $($unSc.target) cwd=$($unSc.cwd) args=$($unSc.args)"}
           $state=Join-Path $env:RUNNER_TEMP 'longonline-qa-state'
           $env:GULONG_LAUNCHER_QA_DIR=$state
           $env:GULONG_LAUNCHER_QA_CHANNEL=(Get-Item assets/channel-windows.json).FullName
